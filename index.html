@@ -133,6 +133,7 @@
     let lastAnalyzedFrame = null;
     let stableSince = null;
     let lastCallTime = 0;
+    let stabilityTimer = null;
 
     function setStatus(state, text) {
       statusDot.className = 'dot ' + state;
@@ -141,18 +142,46 @@
     }
 
     async function startCamera() {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
-          audio: false
-        });
-        video.srcObject = stream;
-        setStatus('scanning', 'Apunta a un objeto...');
-        setInterval(checkStability, 200);
-      } catch (err) {
-        setStatus('', 'Error de cámara');
-        resParaQue.textContent = 'No se pudo acceder a la cámara. Verifica permisos y que estés usando HTTPS.';
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setStatus('', 'Cámara no soportada');
+        resParaQue.textContent = 'Este navegador no soporta getUserMedia.';
+        return;
       }
+
+      const attempts = [
+        { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+        { video: { facingMode: 'environment' }, audio: false },
+        { video: true, audio: false }
+      ];
+
+      let stream = null;
+      let lastError = null;
+
+      for (const constraints of attempts) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia(constraints);
+          break;
+        } catch (err) {
+          lastError = err;
+        }
+      }
+
+      if (!stream) {
+        setStatus('', 'Error de cámara');
+        resParaQue.textContent = 'No se pudo abrir la cámara (' + (lastError?.name || 'Error') + '). Revisa permisos del sitio y HTTPS.';
+        return;
+      }
+
+      video.srcObject = stream;
+      try {
+        await video.play();
+      } catch {
+        // autoplay + playsinline suele bastar en la mayoría de los navegadores
+      }
+
+      setStatus('scanning', 'Apunta a un objeto...');
+      if (stabilityTimer) clearInterval(stabilityTimer);
+      stabilityTimer = setInterval(checkStability, 200);
     }
 
     function getSmallFrame() {
@@ -226,3 +255,48 @@
           data = JSON.parse(rawText);
         } catch {
           throw new Error(rawText || ('HTTP ' + res.status));
+        }
+
+        if (!res.ok) {
+          throw new Error(data.error || ('HTTP ' + res.status));
+        }
+
+        renderResult(data);
+        lastAnalyzedFrame = smallFrameRef ? new Uint8ClampedArray(smallFrameRef) : getSmallFrame();
+        stableSince = null;
+        setStatus('scanning', 'Listo. Apunta a otro objeto');
+      } catch (err) {
+        setStatus('', 'Error al analizar');
+        resParaQue.textContent = 'No se pudo consultar el servicio: ' + err.message;
+      } finally {
+        isAnalyzing = false;
+        manualBtn.disabled = false;
+      }
+    }
+
+    function renderResult(data) {
+      resCategoria.textContent = data.categoria || 'General';
+      resNombre.textContent = data.nombre || 'Objeto no identificado';
+      resParaQue.textContent = data.para_que_sirve || '';
+      resUso.textContent = data.uso_basico ? 'Uso básico: ' + data.uso_basico : '';
+      if (data.precauciones) {
+        resPrecaucion.style.display = 'block';
+        resPrecaucion.textContent = '⚠ ' + data.precauciones;
+      } else {
+        resPrecaucion.style.display = 'none';
+      }
+    }
+
+    toggleAutoBtn.addEventListener('click', () => {
+      autoMode = !autoMode;
+      toggleAutoBtn.textContent = 'Auto: ' + (autoMode ? 'ON' : 'OFF');
+      if (!autoMode) setStatus('', 'Modo manual');
+      else setStatus('scanning', 'Apunta a un objeto...');
+    });
+
+    manualBtn.addEventListener('click', () => analyzeCurrentFrame());
+
+    startCamera();
+  </script>
+</body>
+</html>
