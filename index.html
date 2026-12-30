@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>¿Para qué sirve?</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body { background: #000; color: #fff; overflow: hidden; height: 100dvh; display: flex; flex-direction: column; }
+
+    #video {
+      position: fixed; inset: 0; width: 100%; height: 100%;
+      object-fit: cover; z-index: 1;
+    }
+
+    /* Overlay superior y recuadro de enfoque */
+    .overlay {
+      position: fixed; inset: 0; z-index: 2; pointer-events: none;
+      display: flex; flex-direction: column; justify-content: space-between;
+    }
+    .top-bar {
+      padding: 16px; display: flex; justify-content: space-between; align-items: center;
+      background: linear-gradient(to bottom, rgba(0,0,0,0.7), transparent);
+    }
+    .status-pill {
+      background: rgba(0,0,0,0.65); backdrop-filter: blur(8px);
+      border: 1px solid rgba(255,255,255,0.2);
+      padding: 6px 14px; border-radius: 999px; font-size: 13px; font-weight: 500;
+      display: flex; align-items: center; gap: 8px;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #94a3b8; transition: background 0.2s; }
+    .dot.scanning { background: #f59e0b; }
+    .dot.stable { background: #22c55e; }
+    .dot.loading { background: #3b82f6; animation: pulse 0.9s infinite; }
+
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+
+    .focus-box {
+      width: 240px; height: 240px; margin: auto;
+      border: 2px dashed rgba(255,255,255,0.55); border-radius: 24px;
+      box-shadow: 0 0 0 9999px rgba(0,0,0,0.25);
+      transition: border-color 0.25s, transform 0.25s;
+    }
+    .focus-box.stable { border-color: #22c55e; border-style: solid; transform: scale(0.97); }
+    .focus-box.loading { border-color: #3b82f6; border-style: solid; }
+
+    /* Tarjeta inferior de resultados */
+    .card {
+      pointer-events: auto;
+      background: rgba(15, 23, 42, 0.92); backdrop-filter: blur(16px);
+      border-top: 1px solid rgba(255,255,255,0.12);
+      border-radius: 24px 24px 0 0;
+      padding: 20px; min-height: 150px;
+      transition: transform 0.3s ease;
+    }
+    .card-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 10px; }
+    .categoria { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: #38bdf8; font-weight: 700; }
+    .nombre { font-size: 20px; font-weight: 700; line-height: 1.2; margin-top: 2px; }
+    .para-que { font-size: 15px; color: #e2e8f0; line-height: 1.45; margin-bottom: 10px; }
+    .uso { font-size: 13px; color: #94a3b8; line-height: 1.4; }
+    .precaucion {
+      margin-top: 10px; padding: 8px 12px; border-radius: 10px;
+      background: rgba(245, 158, 11, 0.15); border: 1px solid rgba(245, 158, 11, 0.35);
+      color: #fde68a; font-size: 12px;
+    }
+    .btn-row { display: flex; gap: 8px; margin-top: 12px; }
+    button {
+      background: rgba(255,255,255,0.12); color: #fff; border: 1px solid rgba(255,255,255,0.15);
+      padding: 8px 14px; border-radius: 10px; font-size: 13px; font-weight: 600; cursor: pointer;
+    }
+    button:active { background: rgba(255,255,255,0.25); }
+    button.primary { background: #2563eb; border-color: #3b82f6; }
+  </style>
+</head>
+<body>
+
+  <video id="video" autoplay playsinline muted></video>
+  <canvas id="motionCanvas" width="32" height="32" style="display:none;"></canvas>
+  <canvas id="captureCanvas" style="display:none;"></canvas>
+
+  <div class="overlay">
+    <div class="top-bar">
+      <div class="status-pill">
+        <span class="dot" id="statusDot"></span>
+        <span id="statusText">Iniciando cámara...</span>
+      </div>
+      <button id="toggleAutoBtn">Auto: ON</button>
+    </div>
+
+    <div class="focus-box" id="focusBox"></div>
+
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <div class="categoria" id="resCategoria">Listo para escanear</div>
+          <div class="nombre" id="resNombre">Apunta a cualquier objeto</div>
+        </div>
+        <button class="primary" id="manualBtn">Analizar</button>
+      </div>
+      <div class="para-que" id="resParaQue">Mantén el teléfono quieto ~1 segundo dentro del recuadro para identificarlo automáticamente.</div>
+      <div class="uso" id="resUso"></div>
+      <div class="precaucion" id="resPrecaucion" style="display:none;"></div>
+    </div>
+  </div>
+
+  <script>
+    // ====== CONFIGURACIÓN ======
+    // URL de tu backend/proxy que recibe { imageBase64 } y devuelve el JSON estructurado.
+    // Déjalo vacío ('') para probar en MODO DEMO sin gastar API.
+    const API_ENDPOINT = ''; 
+
+    const STABILITY_THRESHOLD = 14;   // Diferencia media por píxel (menor = más quieto)
+    const SCENE_CHANGE_THRESHOLD = 28; // Diferencia respecto al último objeto analizado
+    const STABLE_MS_REQUIRED = 1000;  // Tiempo quieto antes de disparar (1 segundo)
+    const COOLDOWN_MS = 3500;         // Pausa mínima entre consultas
+
+    // ====== REFERENCIAS DOM ======
+    const video = document.getElementById('video');
+    const motionCanvas = document.getElementById('motionCanvas');
+    const motionCtx = motionCanvas.getContext('2d', { willReadFrequently: true });
+    const captureCanvas = document.getElementById('captureCanvas');
+    const statusDot = document.getElementById('statusDot');
+    const statusText = document.getElementById('statusText');
+    const focusBox = document.getElementById('focusBox');
+    const toggleAutoBtn = document.getElementById('toggleAutoBtn');
+    const manualBtn = document.getElementById('manualBtn');
+
+    const resCategoria = document.getElementById('resCategoria');
+    const resNombre = document.getElementById('resNombre');
+    const resParaQue = document.getElementById('resParaQue');
+    const resUso = document.getElementById('resUso');
+    const resPrecaucion = document.getElementById('resPrecaucion');
+
+    // ====== ESTADO ======
+    let autoMode = true;
+    let isAnalyzing = false;
+    let prevFrame = null;
+    let lastAnalyzedFrame = null;
+    let stableSince = null;
+    let lastCallTime = 0;
+
+    function setStatus(state, text) {
+      statusDot.className = 'dot ' + state;
+      focusBox.className = 'focus-box ' + state;
+      statusText.textContent = text;
+    }
+
+    async function startCamera() {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: false
+        });
+        video.srcObject = stream;
+        setStatus('scanning', 'Apunta a un objeto...');
+        setInterval(checkStability, 200);
+      } catch (err) {
+        setStatus('', 'Error de cámara');
+        resParaQue.textContent = 'No se pudo acceder a la cámara. Verifica permisos y que estés usando HTTPS.';
+      }
+    }
+
+    function getSmallFrame() {
+      motionCtx.drawImage(video, 0, 0, 32, 32);
+      return motionCtx.getImageData(0, 0, 32, 32).data;
+    }
+
+    function frameDiff(a, b) {
+      let diff = 0;
+      for (let i = 0; i < a.length; i += 4) {
+        diff += Math.abs(a[i] - b[i]) + Math.abs(a[i+1] - b[i+1]) + Math.abs(a[i+2] - b[i+2]);
+      }
+      return diff / (32 * 32 * 3);
+    }
+
+    function checkStability() {
+      if (!autoMode || isAnalyzing || video.readyState < 2) return;
+      const now = Date.now();
+      const current = getSmallFrame();
+
+      if (prevFrame) {
+        const movement = frameDiff(current, prevFrame);
+        if (movement < STABILITY_THRESHOLD) {
+          if (!stableSince) stableSince = now;
+          const elapsed = now - stableSince;
+          setStatus('stable', `Estable... ${Math.min(100, Math.round((elapsed / STABLE_MS_REQUIRED) * 100))}%`);
+
+          const sceneChanged = !lastAnalyzedFrame || frameDiff(current, lastAnalyzedFrame) > SCENE_CHANGE_THRESHOLD;
+          if (elapsed >= STABLE_MS_REQUIRED && sceneChanged && (now - lastCallTime > COOLDOWN_MS)) {
+            analyzeCurrentFrame(current);
+          }
+        } else {
+          stableSince = null;
+          setStatus('scanning', 'Buscando estabilidad...');
+        }
+      }
+      prevFrame = new Uint8ClampedArray(current);
+    }
+
+    function captureBase64() {
+      // Recorte central de 640px de ancho máx para ahorrar tokens y subida
+      const w = video.videoWidth;
+      const h = video.videoHeight;
+      const size = Math.min(w, h) * 0.7;
+      const sx = (w - size) / 2;
+      const sy = (h - size) / 2;
+
+      captureCanvas.width = 512;
+      captureCanvas.height = 512;
+      captureCanvas.getContext('2d').drawImage(video, sx, sy, size, size, 0, 0, 512, 512);
+      return captureCanvas.toDataURL('image/jpeg', 0.8).split(',')[1];
+    }
+
+    async function analyzeCurrentFrame(smallFrameRef = null) {
+      if (isAnalyzing) return;
+      isAnalyzing = true;
+      lastCallTime = Date.now();
+      setStatus('loading', 'Identificando...');
+
+      try {
+        const imageBase64 = captureBase64();
+        let data;
+
+        if (!API_ENDPOINT) {
+          // Modo demo para probar el disparo por estabilidad sin backend
+          await new Promise(r => setTimeout(r, 900));
+          data = {
+            nombre: 'Objeto de prueba (Modo Demo)',
+            categoria: 'Prueba de estabilidad',
+            para_que_sirve: 'La detección automática funcionó. Configura API_ENDPOINT en el código para conectar Gemini y obtener respuestas reales.',
+            uso_basico: 'Se capturó un recorte central de 512×512 en JPEG.',
+            precauciones: ''
+          };
+        } else {
+          const res = await fetch(API_ENDPOINT, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ imageBase64 })
+          });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          data = await res.json();
+        }
+
+        renderResult(data);
+        lastAnalyzedFrame = smallFrameRef ? new Uint8ClampedArray(smallFrameRef) : getSmallFrame();
+        stableSince = null;
+        setStatus('scanning', 'Listo. Apunta a otro objeto');
+      } catch (err) {
+        setStatus('', 'Error al analizar');
+        resParaQue.textContent = 'No se pudo consultar el servicio: ' + err.message;
+      } finally {
+        isAnalyzing = false;
+      }
+    }
+
+    function renderResult(data) {
+      resCategoria.textContent = data.categoria || 'General';
+      resNombre.textContent = data.nombre || 'Objeto no identificado';
+      resParaQue.textContent = data.para_que_sirve || '';
+      resUso.textContent = data.uso_basico ? 'Uso básico: ' + data.uso_basico : '';
+      if (data.precauciones) {
+        resPrecaucion.style.display = 'block';
+        resPrecaucion.textContent = '⚠ ' + data.precauciones;
+      } else {
+        resPrecaucion.style.display = 'none';
+      }
+    }
+
+    toggleAutoBtn.addEventListener('click', () => {
+      autoMode = !autoMode;
+      toggleAutoBtn.textContent = 'Auto: ' + (autoMode ? 'ON' : 'OFF');
+      if (!autoMode) setStatus('', 'Modo manual');
+    });
+
+    manualBtn.addEventListener('click', () => analyzeCurrentFrame());
+
+    startCamera();
+  </script>
+</body>
+</html>
